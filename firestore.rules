@@ -1,0 +1,61 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 0. Default Deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Primitives
+    function isSignedIn() { return request.auth != null; }
+    function isEmailVerified() { return request.auth.token.email_verified == true; }
+    function isAdmin() { 
+      return isSignedIn() && (
+        (request.auth.token.email == "raokpavani@gmail.com" && isEmailVerified()) || 
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isGuest(userId) { return userId != null && userId.matches('^guest-.*'); }
+
+    // Validation Blueprints
+    function isValidDocument(data) {
+      return data.keys().hasAll(['title', 'type', 'authorId']) &&
+             data.title is string && data.title.size() <= 200 &&
+             data.type in ['dept', 'rule', 'report', 'shared'];
+    }
+
+    function isValidUser(data) {
+      return data.email is string;
+    }
+
+    // User Profiles
+    match /users/{userId} {
+      allow read: if isSignedIn() || isGuest(userId);
+      allow create: if (isOwner(userId) || isGuest(userId)) && isValidUser(incoming());
+      allow update: if (isOwner(userId) || isGuest(userId) || isAdmin()) && isValidUser(incoming());
+    }
+
+    // Knowledge Documents
+    match /documents/{docId} {
+      allow read: if true; // Allow guests to see documents
+      allow create: if (isSignedIn() || (incoming().authorId != null && incoming().authorId.matches('^guest-.*'))) && isValidDocument(incoming());
+      allow update: if isAdmin() || (isSignedIn() && existing().authorId == request.auth.uid) || (existing().authorId != null && existing().authorId.matches('^guest-.*'));
+      allow delete: if isAdmin() || (isSignedIn() && existing().authorId == request.auth.uid);
+    }
+
+    // Projects
+    match /projects/{projectId} {
+      allow read: if true;
+      allow write: if isSignedIn() || (incoming().authorId != null && incoming().authorId.matches('^guest-.*'));
+    }
+
+    // AI Usage Stats
+    match /usage/{usageId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && incoming().userId == request.auth.uid;
+    }
+  }
+}
